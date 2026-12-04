@@ -1,27 +1,19 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { addEvidence, getProjectById } from '@/lib/demo/action-data';
-import { DEMO_TOKENS, DEMO_USERS } from '@/lib/demo/auth-data';
+import { requireActiveSessionUser } from '@/lib/firebase/server-auth';
 import { ProjectEvidence } from '@/types/action';
-
-async function getAuthUser() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get('auth_token')?.value;
-  if (!token) return null;
-  const userId = DEMO_TOKENS[token];
-  return DEMO_USERS.find(u => u.id === userId) || null;
-}
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getAuthUser();
+  const authResult = await requireActiveSessionUser();
   const { id } = await params;
-  
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  if (authResult.error) {
+    return authResult.error;
   }
+  const user = authResult.user;
   
   const project = getProjectById(id);
   if (!project) {

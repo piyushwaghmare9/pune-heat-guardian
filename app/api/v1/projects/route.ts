@@ -1,17 +1,7 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { getProjects, addProject } from '@/lib/demo/action-data';
-import { DEMO_TOKENS, DEMO_USERS } from '@/lib/demo/auth-data';
+import { requireActiveSessionUser } from '@/lib/firebase/server-auth';
 import { ClimateActionProject } from '@/types/action';
-
-// Helper to authenticate request
-async function getAuthUser() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get('auth_token')?.value;
-  if (!token) return null;
-  const userId = DEMO_TOKENS[token];
-  return DEMO_USERS.find(u => u.id === userId) || null;
-}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -33,11 +23,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthUser();
-  
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const authResult = await requireActiveSessionUser();
+  if (authResult.error) {
+    return authResult.error;
   }
+  const user = authResult.user;
   
   try {
     const data = await request.json();
