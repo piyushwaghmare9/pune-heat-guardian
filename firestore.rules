@@ -1,0 +1,160 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // Collection: users
+    // Document ID: {userId} (must match Firebase Auth request.auth.uid)
+    // Fields:
+    //   - email: string (required, valid email format, 3..254 chars, immutable)
+    //   - name: string (required, 1..120 chars, mutable by owner)
+    //   - role: string (required, enum ['USER', 'ORGANIZATION', 'VENDOR'] on client create;
+    //           'ADMIN' also valid on existing docs provisioned by Admin SDK; immutable)
+    //   - status: string (required, 'ACTIVE' on client create;
+    //             ['ACTIVE', 'SUSPENDED', 'PENDING'] valid on existing docs; immutable)
+    //   - createdAt: string (required, ISO 8601 date-time string, 19..35 chars, immutable)
+    //   - organizationId: string (optional, 1..128 chars, Admin-provisioned only, immutable)
+    //   - vendorId: string (optional, 1..128 chars, Admin-provisioned only, immutable)
+    //
+    // Note: Server-side routes (e.g. /api/v1/auth/signup and session verification)
+    // use the Firebase Admin SDK (`adminDb`), which bypasses Security Rules.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the document by UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist on the incoming document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that the incoming document contains only allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate string length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate optional string field (absent or within length bounds)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return isValidString(email, 3, 254) &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate ISO 8601 date-time string format (e.g. 2026-12-04T09:49:37.000Z)
+    function isValidDateString(dateStr) {
+      return isValidString(dateStr, 19, 35) &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
+    }
+
+    // Validate that immutable fields were not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(data, ['email', 'name', 'role', 'status', 'createdAt']) &&
+        hasOnlyAllowedFields(data, [
+          'email',
+          'name',
+          'role',
+          'status',
+          'createdAt',
+          'organizationId',
+          'vendorId'
+        ]) &&
+        isValidEmail(data.email) &&
+        isValidString(data.name, 1, 120) &&
+        data.role is string &&
+        data.role in ['USER', 'ORGANIZATION', 'VENDOR', 'ADMIN'] &&
+        data.status is string &&
+        data.status in ['ACTIVE', 'SUSPENDED', 'PENDING'] &&
+        isValidDateString(data.createdAt) &&
+        isValidOptionalString(data, 'organizationId', 1, 128) &&
+        isValidOptionalString(data, 'vendorId', 1, 128);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // Owner can get their own profile; collection listing is strictly forbidden
+      // to prevent user enumeration and PII (email) exposure.
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      // Owner can create their own profile on first Google Sign-In/Sign-Up.
+      // Strictly forbid client self-assignment of 'ADMIN', non-'ACTIVE' status,
+      // or Admin-managed linkage fields ('organizationId', 'vendorId').
+      allow create: if isOwner(userId) &&
+        isValidUser(request.resource.data) &&
+        hasOnlyAllowedFields(request.resource.data, [
+          'email',
+          'name',
+          'role',
+          'status',
+          'createdAt'
+        ]) &&
+        request.resource.data.role in ['USER', 'ORGANIZATION', 'VENDOR'] &&
+        request.resource.data.status == 'ACTIVE' &&
+        (!('email' in request.auth.token) ||
+          !(request.auth.token.email is string) ||
+          request.resource.data.email.lower() == request.auth.token.email.lower());
+
+      // Owner can update only their display name; all identity, role, status,
+      // timestamp, and linkage fields remain immutable from the client.
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name']) &&
+        areImmutableFieldsUnchanged([
+          'email',
+          'role',
+          'status',
+          'createdAt',
+          'organizationId',
+          'vendorId'
+        ]);
+
+      // Forbid client-side deletion of user profiles.
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
